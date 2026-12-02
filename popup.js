@@ -5,12 +5,14 @@ let selectedBreakDuration = 3;
 let timerInterval = null;
 let breakInterval = null;
 let musicPlaying = false;
+let audioCtx = null;
+let musicNodes = [];
 let selectedMusicStyle = "lofi";
+
 
 // ── on popup open ────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
-  chrome.runtime.connect({ name: "keepAlive" });
-
+  const port = chrome.runtime.connect({ name: "keepAlive" });
   loadSession();
   loadTodayStats();
   setupDurationButtons();
@@ -19,18 +21,8 @@ document.addEventListener("DOMContentLoaded", () => {
   setupStartButton();
   setupBreakButton();
   setupMusicToggles();
-
-  chrome.storage.onChanged.addListener(() => updateSessionStats());
+    chrome.storage.onChanged.addListener(() => updateSessionStats());
   setInterval(updateSessionStats, 30000);
-
-  // Pomodoro toggle: shows/hides the focus and break boxes
-  const pomoToggle = document.getElementById("pomo-toggle");
-  if (pomoToggle) {
-    pomoToggle.addEventListener("change", (e) => {
-      document.getElementById("pomo-options").style.display =
-        e.target.checked ? "flex" : "none";
-    });
-  }
 
   document.getElementById("new-session-btn").addEventListener("click", () => {
     showSetupView();
@@ -48,7 +40,6 @@ document.addEventListener("DOMContentLoaded", () => {
     chrome.tabs.create({ url: chrome.runtime.getURL("schedule.html") });
   });
 
-  // restore music state
   chrome.storage.local.get(["musicPlaying", "musicStyle"], (data) => {
     if (data.musicPlaying) {
       musicPlaying = true;
@@ -67,7 +58,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // messages from background.js
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === "BREAK_GRANTED") {
       showBreakView(message.breaksLeft);
@@ -76,7 +66,7 @@ document.addEventListener("DOMContentLoaded", () => {
       alert("No breaks left. Stay focused.");
     }
     if (message.type === "BREAK_OVER") {
-      resumeSessionView();
+      showSessionView();
     }
     if (message.type === "SESSION_ENDED") {
       chrome.storage.local.get("session", (data) => {
@@ -84,42 +74,38 @@ document.addEventListener("DOMContentLoaded", () => {
         showCompletionView(dur);
       });
     }
-    if (message.type === "DISTRACTION_BLOCKED") {
+        if (message.type === "DISTRACTION_BLOCKED") {
       updateSessionStats();
     }
     if (message.type === "SESSION_STARTED") {
-      resumeSessionView();
+      chrome.storage.local.get("session", (data) => {
+        if (data.session && data.session.active) {
+          showSessionView();
+          startSessionTimer(data.session.startTime, data.session.duration);
+          document.getElementById("breaks-count").textContent =
+            data.session.maxBreaks - data.session.breaksUsed;
+        }
+      });
     }
   });
-
-  // every 5 seconds, catch sessions that started while the popup was open
+    // recheck session state every 5 seconds to catch scheduled sessions
   setInterval(() => {
     chrome.storage.local.get("session", (data) => {
       const s = data.session;
-      if (s && s.active && !s.onBreak) {
+      if (s && s.active) {
         const badge = document.getElementById("status-badge");
         if (badge && badge.textContent === "Inactive") {
-          resumeSessionView();
+          showSessionView();
+          startSessionTimer(s.startTime, s.duration);
+          document.getElementById("breaks-count").textContent =
+            s.maxBreaks - s.breaksUsed;
         }
       }
     });
   }, 5000);
 });
 
-// show the session screen and restart the countdown from saved data
-function resumeSessionView() {
-  chrome.storage.local.get("session", (data) => {
-    const s = data.session;
-    if (s && s.active) {
-      showSessionView();
-      startSessionTimer(s.startTime, s.duration);
-      document.getElementById("breaks-count").textContent =
-        s.maxBreaks - s.breaksUsed;
-    }
-  });
-}
-
-// ── stats ────────────────────────────────────────────────
+// ── load today stats ─────────────────────────────────────
 function loadTodayStats() {
   const key = `stats_${new Date().toDateString()}`;
   chrome.storage.local.get(key, (data) => {
@@ -142,14 +128,12 @@ function updateSessionStats() {
     if (s && s.active && s.startTime) {
       elapsed = Math.min(Math.floor((Date.now() - s.startTime) / 60000), s.duration);
     }
-    const minsEl = document.getElementById("studied-mins");
-    const blockedEl = document.getElementById("blocked-count");
-    if (minsEl) minsEl.textContent = stats.mins + elapsed;
-    if (blockedEl) blockedEl.textContent = stats.blocked;
+    document.getElementById("studied-mins").textContent = stats.mins + elapsed;
+    document.getElementById("blocked-count").textContent = stats.blocked;
   });
 }
 
-// ── load session state when popup opens ──────────────────
+// ── load session state ───────────────────────────────────
 function loadSession() {
   chrome.storage.local.get("session", (data) => {
     const session = data.session;
@@ -177,6 +161,7 @@ function loadSession() {
         return;
       }
       showBreakView(session.maxBreaks - session.breaksUsed);
+      startBreakCountdown(session.breakEndTime);
       return;
     }
 
@@ -245,17 +230,6 @@ function setupStartButton() {
         return;
       }
 
-      // Pomodoro settings (null when the toggle is off)
-      const pomoToggle = document.getElementById("pomo-toggle");
-      const pomoOn = pomoToggle ? pomoToggle.checked : false;
-      const focusEl = document.getElementById("pomo-focus");
-      const breakEl = document.getElementById("pomo-break");
-      const focus = focusEl ? (parseInt(focusEl.value) || 25) : 25;
-      const brk = breakEl ? (parseInt(breakEl.value) || 5) : 5;
-      const pomodoro = pomoOn
-        ? { focus, breakMins: brk, longBreak: 15, every: 4 }
-        : null;
-
       const session = {
         active: true,
         startTime: Date.now(),
@@ -271,14 +245,11 @@ function setupStartButton() {
           type: "START_SESSION",
           duration,
           maxBreaks: selectedBreaks,
-          breakDuration: selectedBreakDuration,
-          pomodoro
+          breakDuration: selectedBreakDuration
         });
-        // give background.js a moment to save the Pomodoro details
-        setTimeout(() => {
-          showSessionView();
-          startSessionTimer(session.startTime, duration);
-        }, 200);
+        showSessionView();
+          updateSessionStats();
+        startSessionTimer(session.startTime, duration);
       });
     });
   });
@@ -365,13 +336,6 @@ function showSessionView() {
   document.getElementById("status-badge").textContent = "Active";
   document.getElementById("status-badge").className = "status active";
   updateSessionStats();
-
-  // show which focus block we are on when Pomodoro is running
-  chrome.storage.local.get("session", (d) => {
-    const p = d.session && d.session.pomodoro;
-    const meta = document.querySelector("#session-view .session-meta");
-    if (meta) meta.textContent = p ? `Focus block ${p.cycle}` : "Session active";
-  });
 }
 
 function showBreakView(breaksLeft) {
