@@ -21,6 +21,7 @@ ensureAlarm("wlTrack", 0.5);
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "keepAlive") return;
+    if (alarm.name === "pomoPhase") advancePomodoro();
   if (alarm.name === "wlTrack") { trackWhitelistUsage(); return; }
   if (alarm.name === "scheduleCheck") checkSchedules();
   if (alarm.name === "sessionEnd") endSession();
@@ -173,6 +174,41 @@ async function stopMusicBackground() {
       chrome.runtime.sendMessage({ type: "MUSIC_STOP" }).catch(() => {});
     }
   } catch (e) {}
+}
+
+function advancePomodoro() {
+  loadSessionFromStorage(() => {
+    const p = session.pomodoro;
+    if (!session.active || !p) return;
+
+    if (p.phase === "focus") {
+      // focus block finished: start a break (long one every 4th block)
+      const mins = (p.cycle % p.every === 0) ? p.longBreak : p.breakMins;
+      p.phase = "break";
+      p.phaseEnd = Date.now() + mins * 60000;
+      session.onBreak = true;
+      session.breakEndTime = p.phaseEnd;
+      chrome.alarms.clear("breakEnd"); // cancel any emergency-break timer
+      chrome.alarms.create("pomoPhase", { when: p.phaseEnd });
+      saveSession();
+      chrome.runtime.sendMessage({
+        type: "BREAK_GRANTED",
+        breaksLeft: session.maxBreaks - session.breaksUsed
+      }).catch(() => {});
+    } else {
+      // break finished: back to focus
+      p.phase = "focus";
+      p.cycle++;
+      p.phaseEnd = Date.now() + p.focus * 60000;
+      session.onBreak = false;
+      lastChecked = {};
+      errorUntil = {};
+      chrome.alarms.create("pomoPhase", { when: p.phaseEnd });
+      saveSession();
+      chrome.runtime.sendMessage({ type: "BREAK_OVER" }).catch(() => {});
+      recheckAllTabs();
+    }
+  });
 }
 
 // ── tab updated ──────────────────────────────────────────────
@@ -516,6 +552,14 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     session.onBreak = false;
     lastChecked = {};
     errorUntil = {};
+        session.pomodoro = message.pomodoro || null;
+    chrome.alarms.clear("pomoPhase");
+    if (session.pomodoro) {
+      session.pomodoro.cycle = 1;
+      session.pomodoro.phase = "focus";
+      session.pomodoro.phaseEnd = Date.now() + session.pomodoro.focus * 60000;
+      chrome.alarms.create("pomoPhase", { when: session.pomodoro.phaseEnd });
+    }
     saveSession();
     chrome.alarms.clear("sessionEnd");
     chrome.alarms.create("sessionEnd", { delayInMinutes: message.duration });
@@ -526,6 +570,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (message.type === "REQUEST_BREAK") {
     chrome.storage.local.get("session", (data) => {
       const s = data.session || {};
+            if (s.onBreak) return;
       if (s.breaksUsed >= s.maxBreaks) {
         chrome.runtime.sendMessage({ type: "BREAK_DENIED" }).catch(() => {});
         return;
@@ -565,6 +610,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 function endSession() {
   stopMusicBackground();
   chrome.storage.local.set({ musicPlaying: false });
+  chrome.alarms.clear("pomoPhase");
   const key = `stats_${new Date().toDateString()}`;
   chrome.storage.local.get(key, (data) => {
     const existing = data[key] || { mins: 0, blocked: 0, sessions: 0 };

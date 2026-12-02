@@ -74,6 +74,17 @@
     <div id="today-stats-bar" style="display:none;" class="today-stats">
   <span class="today-label">📚</span>
   <span class="today-value" id="today-mins-display">0 mins studied today</span>
+  <div class="row-setting" style="margin-bottom:8px;">
+  <span>Pomodoro mode</span>
+  <label class="toggle">
+    <input type="checkbox" id="pomo-toggle">
+    <span class="slider"></span>
+  </label>
+</div>
+<div id="pomo-options" style="display:none;gap:8px;margin-bottom:12px;">
+  <input type="number" id="pomo-focus" value="25" min="5" max="120" placeholder="Focus min">
+  <input type="number" id="pomo-break" value="5" min="1" max="30" placeholder="Break min">
+</div>
 </div>
 
     <button class="primary-btn" id="start-btn">Start Session</button>
